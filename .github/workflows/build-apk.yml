@@ -15,21 +15,17 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
-          cache: gradle
+
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
 
       - name: Testes e APK debug
-        run: |
-          WRAPPER=$(find . -name gradlew -type f | head -n 1)
-          if [ -z "$WRAPPER" ]; then
-            echo "::error::gradlew não encontrado. Envie os arquivos do projeto."
-            exit 1
-          fi
-          cd "$(dirname "$WRAPPER")"
-          chmod +x ./gradlew
-          ./gradlew testDebugUnitTest assembleDebug --stacktrace
+        working-directory: ifood-rotas-alerta
+        run: gradle testDebugUnitTest assembleDebug --stacktrace
 
       - uses: actions/upload-artifact@v4
         with:
           name: ifood-rotas-apk
-          path: '**/app/build/outputs/apk/debug/app-debug.apk'
+          path: ifood-rotas-alerta/app/build/outputs/apk/debug/app-debug.apk
           if-no-files-found: error
