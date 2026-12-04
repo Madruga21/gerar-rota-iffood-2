@@ -40,7 +40,7 @@ class RouteMonitor(private val service: AccessibilityService) {
     // Estado acessado apenas pela thread do monitor.
     private var lastClickAt = 0L
     private var lastClickSig = ""
-    private var lastRejectSig = ""
+    private val rejectedSeen = HashSet<String>()
     private var rateLimitLogged = false
     private val clickHistory = ArrayDeque<Long>()
 
@@ -85,79 +85,91 @@ class RouteMonitor(private val service: AccessibilityService) {
         if (candidates.isEmpty()) return
         val readMs = SystemClock.uptimeMillis() - readStart
 
-        for (c in candidates) {
-            val offer = c.offer
-            val sig = offer.signature
-
+        // Avalia TODAS as ofertas visíveis na lista e escolhe a melhor (maior R$/km) entre as aprovadas.
+        var best: ScreenReader.Candidate? = null
+        var bestDecideMs = 0L
+        for (cand in candidates) {
+            val o = cand.offer
             val decideStart = SystemClock.uptimeMillis()
-            val decision = RouteEvaluator.evaluate(offer, s)
-            val decideMs = SystemClock.uptimeMillis() - decideStart
+            val decision = RouteEvaluator.evaluate(o, s)
+            val dMs = SystemClock.uptimeMillis() - decideStart
 
             if (!decision.accept) {
-                if (sig != lastRejectSig) {
-                    lastRejectSig = sig
-                    EventLog.status("Ignorada: R$ %.2f | %.2f km (%s)".format(offer.fare, offer.distanceKm, decision.reason))
+                // Loga cada oferta recusada uma única vez (evita spam quando a lista tem várias).
+                if (rejectedSeen.add(o.signature)) {
+                    if (rejectedSeen.size > 100) rejectedSeen.clear()
+                    EventLog.status("Ignorada: R$ %.2f | %.2f km (%s)".format(o.fare, o.distanceKm, decision.reason))
                     EventLog.log(
                         "REJECT",
-                        "fare" to offer.fare, "km" to offer.distanceKm, "per_km" to offer.pricePerKm,
+                        "fare" to o.fare, "km" to o.distanceKm, "per_km" to o.pricePerKm,
                         "reason" to decision.reason
                     )
                 }
                 continue
             }
-
-            val now = SystemClock.uptimeMillis()
-            if (now - lastClickAt < MIN_GAP_MS) return
-            if (sig == lastClickSig && now - lastClickAt < SAME_OFFER_COOLDOWN_MS) return
-            if (!allowedByRateLimit(s)) return
-
-            if (!s.autoClickEnabled) {
-                lastClickAt = now
-                lastClickSig = sig
-                Alerter.notifyMatch(service)
-                EventLog.status("ALERTA (sem clique): R$ %.2f | %.2f km".format(offer.fare, offer.distanceKm))
-                EventLog.log(
-                    "ALERT_ONLY",
-                    "fare" to offer.fare, "km" to offer.distanceKm,
-                    "detect_ms" to (readStart - eventAt), "read_ms" to readMs, "decide_ms" to decideMs
-                )
-                return
+            if (best == null || o.pricePerKm > best.offer.pricePerKm) {
+                best = cand
+                bestDecideMs = dMs
             }
+        }
 
-            val method = clicker.click(c.button)
-            val clickedAt = SystemClock.uptimeMillis()
-            val ok = method != ClickMethod.FAILED
+        val c = best ?: return
+        val offer = c.offer
+        val sig = offer.signature
+        val decideMs = bestDecideMs
 
-            if (ok) {
-                lastClickAt = now
-                lastClickSig = sig
-                clickHistory.addLast(System.currentTimeMillis())
-                ServiceState.acceptCount++
-                EventLog.status(
-                    "ACEITA! R$ %.2f | %.2f km (R$ %.2f/km) em %d ms".format(
-                        offer.fare, offer.distanceKm, offer.pricePerKm, clickedAt - eventAt
-                    )
-                )
-            } else {
-                EventLog.status("Match, mas o botão 'Gerar Rota' não respondeu.")
-            }
+        val now = SystemClock.uptimeMillis()
+        if (now - lastClickAt < MIN_GAP_MS) return
+        if (sig == lastClickSig && now - lastClickAt < SAME_OFFER_COOLDOWN_MS) return
+        if (!allowedByRateLimit(s)) return
 
-            EventLog.log(
-                if (ok) "ACCEPT" else "CLICK_FAILED",
-                "fare" to offer.fare, "km" to offer.distanceKm, "per_km" to offer.pricePerKm,
-                "method" to method.name,
-                "detect_ms" to (readStart - eventAt),   // evento -> início da leitura
-                "read_ms" to readMs,                    // leitura da tela
-                "decide_ms" to decideMs,                // avaliação dos filtros
-                "click_ms" to (clickedAt - now),        // execução do clique
-                "total_ms" to (clickedAt - eventAt)     // evento -> clique
-            )
-
+        if (!s.autoClickEnabled) {
+            lastClickAt = now
+            lastClickSig = sig
             Alerter.notifyMatch(service)
-            if (method == ClickMethod.NODE_ACTION) {
-                handler.postDelayed({ safely("verify") { verify(sig) } }, VERIFY_DELAY_MS)
-            }
+            EventLog.status("ALERTA (sem clique): R$ %.2f | %.2f km".format(offer.fare, offer.distanceKm))
+            EventLog.log(
+                "ALERT_ONLY",
+                "fare" to offer.fare, "km" to offer.distanceKm,
+                "offers_on_screen" to candidates.size,
+                "detect_ms" to (readStart - eventAt), "read_ms" to readMs, "decide_ms" to decideMs
+            )
             return
+        }
+
+        val method = clicker.click(c.button)
+        val clickedAt = SystemClock.uptimeMillis()
+        val ok = method != ClickMethod.FAILED
+
+        if (ok) {
+            lastClickAt = now
+            lastClickSig = sig
+            clickHistory.addLast(System.currentTimeMillis())
+            ServiceState.acceptCount++
+            EventLog.status(
+                "ACEITA! R$ %.2f | %.2f km (R$ %.2f/km) em %d ms".format(
+                    offer.fare, offer.distanceKm, offer.pricePerKm, clickedAt - eventAt
+                )
+            )
+        } else {
+            EventLog.status("Match, mas o botão 'Gerar Rota' não respondeu.")
+        }
+
+        EventLog.log(
+            if (ok) "ACCEPT" else "CLICK_FAILED",
+            "fare" to offer.fare, "km" to offer.distanceKm, "per_km" to offer.pricePerKm,
+            "method" to method.name,
+            "offers_on_screen" to candidates.size,
+            "detect_ms" to (readStart - eventAt),   // evento -> início da leitura
+            "read_ms" to readMs,                    // leitura da tela
+            "decide_ms" to decideMs,                // avaliação dos filtros
+            "click_ms" to (clickedAt - now),        // execução do clique
+            "total_ms" to (clickedAt - eventAt)     // evento -> clique
+        )
+
+        Alerter.notifyMatch(service)
+        if (method == ClickMethod.NODE_ACTION) {
+            handler.postDelayed({ safely("verify") { verify(sig) } }, VERIFY_DELAY_MS)
         }
     }
 

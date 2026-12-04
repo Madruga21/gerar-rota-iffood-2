@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="rotas_noite">#0E1B2C</color>
+    <color name="rotas_sinal">#FFB020</color>
+    <color name="rotas_aceito">#2FBF8F</color>
+    <color name="rotas_nevoa">#F4F1EA</color>
+    <color name="rotas_grafite">#4A5A6E</color>
+</resources>
