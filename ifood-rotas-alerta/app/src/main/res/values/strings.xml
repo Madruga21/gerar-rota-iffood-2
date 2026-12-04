@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Auto Aceite Rotas</string>
+    <string name="accessibility_service_label">Auto Aceite - Rotas iFood</string>
+    <string name="accessibility_service_description">Lê ofertas na tela Rotas Disponíveis do iFood Entregador e clica automaticamente em Gerar Rota conforme seus filtros.</string>
+</resources>
